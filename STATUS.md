@@ -21,6 +21,8 @@
 - Regenerate `reports/agent-pass.md` with the current report layout.
 - Run once through Cortensor Portal and record the differences.
 - Send a fix for openminion/openminion#990 once a maintainer responds.
+- Report the approval-before-validation behaviour (FINDINGS.md, entry 20)
+  upstream after a duplicate search.
 
 ## Known Issues
 

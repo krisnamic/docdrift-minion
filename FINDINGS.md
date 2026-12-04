@@ -122,6 +122,8 @@ Actual: the exception carries the raw text and the pydantic error. The turn
 completed and cost tokens, and the caller cannot count them. docdrift's run
 summary therefore undercounts by every unparsed chunk.
 
+Upstream: filed as #990.
+
 ### 8. One `Agent.run()` reports three or four LLM calls
 
 ```python
@@ -332,6 +334,24 @@ correction with `write_patch`. The callback fired once per run, for
 `write_patch` only. `check_import` ran without asking. A denial wrote nothing
 and ended the turn with the fixed sentence from entry 12, so that entry now
 holds on a real model too.
+
+I repeated this the same day through docdrift's own terminal prompt, on
+`claude-sonnet-5` with the `anthropic` provider:
+
+```
+$ uv run python docdrift.py --docs fixtures --config .openminion/agents.json; ls patches
+write_patch asks to run with:
+{'file': 'fixtures/drifted.md', 'content': '# Quickstart (seeded fixture)...'}
+approve? [y/N] n
+wrote DRIFT_REPORT.md
+ls: patches: No such file or directory
+```
+
+Answering `y` on a second run wrote `patches/fixtures%2Fdrifted.md.patch`.
+That run prompted twice. The model's first `write_patch` call had no
+`content` argument, and OpenMinion asked me to approve it before it checked
+the arguments. I approved, the call failed (`tool_errors: 1`), the model
+retried with both arguments, and OpenMinion asked again.
 
 ### 21. A token-budget stop comes back as a normal reply
 
