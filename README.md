@@ -9,6 +9,13 @@ commands mentioned in prose.
 
 Built for Cortensor Hackathon #5.
 
+## Demo
+
+[Watch the two-minute demo](https://github.com/krisnamic/docdrift-minion/releases/download/v0.1.0/docdrift-demo.mp4),
+attached to the [v0.1.0 release](https://github.com/krisnamic/docdrift-minion/releases/tag/v0.1.0).
+Its terminals replay recorded runs, and each scene names its model and date.
+The narration is a synthetic voice.
+
 ## Status
 
 - The scan works without a model or an API key.
@@ -16,6 +23,9 @@ Built for Cortensor Hackathon #5.
   OpenRouter's free `nvidia/nemotron-3-ultra-550b-a55b:free`: the model called
   the tools 24 times on one docs page, and the approval gate blocked a denied
   `write_patch`.
+- The approval prompt also ran on `claude-sonnet-5` through OpenMinion's
+  `anthropic` provider: `n` wrote nothing, `y` wrote the patch
+  ([FINDINGS.md](FINDINGS.md), entry 20).
 - Model findings need a person to check them. The model picks the names it
   tests and it guessed two of them wrong on a correct page
   ([FINDINGS.md](FINDINGS.md), entry 23).
@@ -128,6 +138,39 @@ Free plans, as of 2026-12-04:
 - An unwritable `--out` path exits `1` with a traceback.
 - A turn that runs out of token budget returns a normal reply. docdrift
   counts that chunk as reviewed.
+
+## Building blocks tested
+
+| Building block | How docdrift uses it | What I found |
+|---|---|---|
+| Agent execution (`Agent`, `agent.run`) | One `Agent` per run, one `run` per chunk | Works. One turn costs 5 to 16 model calls (entries 8, 22) |
+| Tools (`@tool`, scopes) | Three `READ_ONLY` idempotent tools and one bare tool | Read-only tools run without asking. Passing `tools=` replaces the default tool set (entry 17) |
+| Approval (`approval_callback`) | `write_patch` waits for `y/N` | Works on two real models. A denial ends the turn with a fixed reply (entries 12, 20) |
+| Sessions (`session_id`) | One session per file | OpenMinion accepts the id. I did not test recall across chunks |
+| Structured output (`output_type`) | Tried, then dropped | A denial fails validation and the exception drops the run's stats (entries 6, 7, 12; upstream #990) |
+| Provider switching | `echo`, Groq, OpenRouter, Anthropic | `setup` and `config init` use different ids (entry 5). Groq's free plan cannot carry a tool loop (entries 17, 18) |
+| Diagnostics (`doctor --check-turn`, `result.stats`) | Run summary in each report | `doctor` fails on an 8,000-token plan (entry 17) |
+| Errors (`ProviderError`, `TurnTimeoutError`) | A failed chunk exits `2` | Both reach the caller (entries 13, 18, 19) |
+
+Not tested: memory, skills, scheduled tasks, delegation, Cortensor Portal and
+Router.
+
+## What I learned
+
+- A tool can verify a name. It cannot verify that the page claimed that name.
+  The model guessed two names on a correct page, so only the scan fails the
+  gate (entry 23).
+- Keep your own record of tool calls. A turn's final text can be a fixed
+  sentence from the runtime: a denial, or a token-budget stop (entries 12, 21).
+- `output_type` did not fit an agent with an approval step. The fixed denial
+  sentence fails validation and the exception carries no stats (entry 7).
+- Pass your own tools. A plain `Agent` sends about 9,200 tokens to say hello;
+  with three tools the same message costs 4,000 (entry 17).
+- Count model calls before you pick a plan. One docs page took 16 requests,
+  and OpenRouter's free tier allows 50 a day (entry 22).
+- OpenMinion's current docs match the package: 237 checks, none missing. The
+  gate earns its keep at the next release, and the `v0.0.2` replay shows what
+  it catches.
 
 ## Tests
 

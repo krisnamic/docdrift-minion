@@ -12,6 +12,7 @@
 - 27 tests pass.
 - The agent pass runs on a real model (OpenRouter free tier, 2026-12-04). A
   denied `write_patch` wrote nothing and an approved one wrote the patch.
+  The same held on `claude-sonnet-5` through the `anthropic` provider.
 - Model findings are advisory. The model guessed two names wrong on a correct
   page, so only scan findings set exit status 1.
 
@@ -21,6 +22,8 @@
 - Regenerate `reports/agent-pass.md` with the current report layout.
 - Run once through Cortensor Portal and record the differences.
 - Send a fix for openminion/openminion#990 once a maintainer responds.
+- Report the approval-before-validation behaviour (FINDINGS.md, entry 20)
+  upstream after a duplicate search.
 
 ## Known Issues
 
