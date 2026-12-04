@@ -12,6 +12,7 @@
 - 27 tests pass.
 - The agent pass runs on a real model (OpenRouter free tier, 2026-12-04). A
   denied `write_patch` wrote nothing and an approved one wrote the patch.
+  The same held on `claude-sonnet-5` through the `anthropic` provider.
 - Model findings are advisory. The model guessed two names wrong on a correct
   page, so only scan findings set exit status 1.
 
