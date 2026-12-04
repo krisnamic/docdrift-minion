@@ -18,6 +18,7 @@ from openminion import Agent, ProviderError, TurnTimeoutError, tool
 
 PATCH_DIR = Path("patches")
 MAX_CHUNK = 8000  # openminion #804: a message over 12,000 chars gets a canned reply
+TURN_TIMEOUT = 300  # the SDK default of 90 s cuts off a tool loop on a slow hosted model
 MAX_PROBES = 6
 SKIP_DIRS = {".git", ".venv", "node_modules", ".openminion", "patches"}
 SHELL_FENCES = {"", "bash", "sh", "shell", "console", "zsh"}
@@ -299,7 +300,9 @@ def model_pass(texts: dict[str, str], config: str | None, agent_id: str | None) 
                 CURRENT.update(file=name, line=None, source="model")
                 message = PROMPT.format(file=name, part=part, total=len(chunks), chunk=chunk)
                 try:
-                    result = agent.run(message, session_id=session, approval_callback=approve)
+                    result = agent.run(
+                        message, session_id=session, timeout_seconds=TURN_TIMEOUT, approval_callback=approve
+                    )
                 except (TurnTimeoutError, ProviderError) as exc:
                     NOTES.append((name, f"part {part} failed: {type(exc).__name__}: {exc}"))
                     STATS["failed_chunks"] += 1
@@ -331,8 +334,19 @@ def render_report(file_count: int, unreached: int = 0) -> str:
         f"openminion {distribution('openminion').version}: {file_count} files, {len(LEDGER)} checks: {summary}.",
     ]
     failures = [r for r in LEDGER if _verdict(r) != "OK"]
-    if failures:
-        lines += ["", "## Not OK", "", *map(_code_line, failures)]
+    scanned = [r for r in failures if r["source"] == "scan"]
+    guessed = [r for r in failures if r["source"] != "scan"]
+    if scanned:
+        lines += ["", "## Not OK", "", *map(_code_line, scanned)]
+    if guessed:
+        lines += [
+            "",
+            "## Model findings to review",
+            "",
+            "The model chose these names itself, so check each against the doc before acting on it.",
+            "",
+            *map(_code_line, guessed),
+        ]
     for name in dict.fromkeys([r["file"] for r in LEDGER] + [n for n, _ in NOTES]):
         lines += ["", f"## `{' '.join(name.replace('`', ' ').split())}`"]
         records = [r for r in LEDGER if r["file"] == name]
@@ -362,7 +376,7 @@ def collect(roots: list[Path], out: Path) -> dict[str, Path]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Check OpenMinion docs against the installed package.",
-        epilog="Exit status: 0 all checked and clean, 1 something MISSING or BROKEN, 2 usage error or incomplete run.",
+        epilog="Exit status: 0 run completed and the scan is clean, 1 the scan found something MISSING or BROKEN, 2 usage error or incomplete run.",
     )
     parser.add_argument("--docs", type=Path, action="append", required=True, help="file or directory; repeatable")
     parser.add_argument("--out", type=Path, default=Path("DRIFT_REPORT.md"))
@@ -392,7 +406,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote {args.out}", file=sys.stderr)
     if unreached or STATS["failed_chunks"]:
         return 2
-    return int(any(_verdict(r) in ("MISSING", "BROKEN") for r in LEDGER))
+    return int(any(r["source"] == "scan" and _verdict(r) in ("MISSING", "BROKEN") for r in LEDGER))
 
 
 if __name__ == "__main__":
