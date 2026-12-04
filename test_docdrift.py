@@ -279,7 +279,7 @@ def test_report_comes_from_the_ledger_and_cannot_be_injected():
     assert "2 files, 3 checks: 1 OK, 1 MISSING, 1 REFUSED." in report
     assert [line for line in report.splitlines() if line.lstrip().startswith("#") and not line.startswith("    ")] == [
         "# Drift report",
-        "## Not OK",
+        "## Model findings to review",
         "## `a.md`",
         "## `b .md ## Injected by file name`",
         "## Run summary",
@@ -305,6 +305,34 @@ def test_no_model_run_gates_on_missing_and_writes_the_report(tmp_path):
     assert docdrift.main(["--no-model", "--docs", str(FIXTURE), "--out", str(out)]) == 1
     report = out.read_text()
     assert report.startswith("# Drift report\n") and "1 files, 7 checks: 4 OK, 3 MISSING." in report
+
+
+def test_a_model_sourced_failure_is_listed_for_review_and_does_not_gate(tmp_path, monkeypatch):
+    def model_pass(texts, config, agent_id):
+        docdrift.CURRENT.update(file="page.md", line=None, source="model")
+        check_import("openminion.ToolDependencyDecl")
+        docdrift.STATS["files_reviewed"] += 1
+
+    def section(report, heading):
+        return report.split(f"\n{heading}\n")[1].split("\n## ")[0]
+
+    (tmp_path / "page.md").write_text("Some prose.\n")
+    monkeypatch.setattr(docdrift, "model_pass", model_pass)
+    out = tmp_path / "report.md"
+    assert docdrift.main(["--docs", str(tmp_path / "page.md"), "--out", str(out)]) == 0
+    guess = "    page.md:- [model] check_import(openminion.ToolDependencyDecl) -> MISSING:"
+    report = out.read_text()
+    assert "1 files, 1 checks: 1 MISSING." in report and "## Not OK" not in report
+    assert section(report, "## Model findings to review").startswith(
+        "\nThe model chose these names itself, so check each against the doc before acting on it.\n\n" + guess
+    )
+
+    docdrift.CURRENT.update(file="page.md", line=2, source="scan")
+    check_import("openminion.nosuch")
+    report = docdrift.render_report(1)
+    assert [line for line in report.splitlines() if line.startswith("## ")][:2] == ["## Not OK", "## Model findings to review"]
+    assert "[scan]" in section(report, "## Not OK") and "[model]" not in section(report, "## Not OK")
+    assert "[model]" in section(report, "## Model findings to review") and "[scan]" not in section(report, "## Model findings to review")
 
 
 def test_collection_skips_what_it_should_and_keeps_roots_apart(tmp_path):

@@ -4,7 +4,7 @@ Log of SDK behaviour I observed while building docdrift. Each entry has a repro.
 
 Environment for every entry: `openminion==0.1.25` from PyPI, Python 3.12.13,
 macOS 26.5.2 arm64, installed with `uv add openminion==0.1.25` into a fresh
-project. Provider: `echo` (no model key yet).
+project. Provider: `echo` unless an entry names another.
 
 ## 2026-12-03
 
@@ -26,6 +26,8 @@ Expected: help text, as the other 22 console scripts print.
 Actual: traceback before argument parsing. `web3` ships only with the
 `blockchain` extra, and `session/cli.py` imports the blockchain tools at module
 level. `python -c "import openminion.modules.session.cli"` fails the same way.
+
+Upstream: already reported as #966.
 
 ### 2. `--help` exits 0 after an unknown word on a leaf command
 
@@ -104,6 +106,8 @@ that shows an example object "passes" on echo: the docdrift smoke run reported
 `0 claims, 0 unparsed chunks` because echo sent back the `{"findings": []}`
 example from my own prompt.
 
+Upstream: PR #738 changes this to scan every balanced object.
+
 ### 7. A failed validation discards the run's stats
 
 ```python
@@ -132,6 +136,8 @@ Actual: 3 for a plain agent (`entry` 1, `freshness_classify` 2). With
 `output_type=` set I saw 4. Token counts are 0 on echo, so I have not measured
 the cost on a real provider yet.
 
+Upstream: already reported as #777 and #635.
+
 ### 9. `forced_tools` does not run a tool on the echo provider
 
 ```python
@@ -148,6 +154,8 @@ Actual: no tool call and no callback. I cannot exercise the approval gate
 without a tool-calling model. The policy classification is checkable offline:
 `derive_tool_risk_spec` returns `default_confirm=True` for bare `@tool` and
 `False` for `@tool(min_scope="READ_ONLY", idempotent=True)`.
+
+Upstream: #724 reports the same for Ollama.
 
 ### 10. One echo turn creates 20 files
 
@@ -257,6 +265,117 @@ in another option's description. A checker that greps help for the flag name
 passes it. docdrift now counts a flag only in the usage synopsis or at the
 start of an option row.
 
+## 2026-12-04: first runs on real models
+
+Providers: Groq free plan (`openai/gpt-oss-120b`) and OpenRouter
+(`nvidia/nemotron-3-ultra-550b-a55b:free`). I counted requests by wrapping
+`httpx.Client.send`.
+
+### 17. A plain `Agent` sends about 9,200 tokens to say hello
+
+```python
+with Agent(config_path=".openminion/agents.json", instructions="Reply with one word.") as agent:
+    agent.run("hello")
+# request: 45,209 bytes, 4 messages (19,119 chars), 8 tools (26,002 chars of schema)
+# tools: tool.request, respond, coding, plan, research, decompose, clarify, review.diff
+# Groq: HTTP 413, "tokens per minute (TPM): Limit 8000, Requested 9212"
+```
+
+Expected: a one-word exchange fits a small plan.
+Actual: the default tool set costs 26,000 characters of schema per request.
+Groq's free plan caps a request at 8,000 tokens, so
+`openminion doctor --check-turn` fails there with `agent.turn_smoke`.
+OpenMinion sent the same oversized request at least five times before it
+raised `ProviderError`.
+
+Passing `tools=[...]` replaces the default set. The same message with
+docdrift's three tools is 16,559 bytes and 4,004 input tokens, and Groq
+answers it.
+
+### 18. A tool loop does not fit 8,000 tokens per minute
+
+```
+$ uv run python docdrift.py --docs fixtures --config .openminion/agents.json
+part 1 failed: ProviderError: RATE_LIMITED: ... tokens per minute (TPM): Limit...
+```
+
+The model made two real tool calls, then the third request of the turn hit
+Groq's per-minute cap. `ProviderError` reached docdrift, which marked the
+chunk failed and exited 2 with the report's first line saying `INCOMPLETE`.
+Each request in a turn resends about 4,000 tokens, so two requests fill the
+minute.
+
+### 19. The default turn timeout is 90 seconds
+
+```
+part 1 failed: TurnTimeoutError: Turn execution timed out after 90.00 seconds.
+```
+
+On the OpenRouter free model the fixture turn made 12 requests in 90 seconds
+and had not finished. `agent.run(..., timeout_seconds=300)` let the same turn
+complete. docdrift now passes 300.
+
+### 20. The approval gate works on a real model
+
+```python
+agent.run(MSG, timeout_seconds=300, approval_callback=lambda *a: False)
+# callback asked: [('write_patch', ['content', 'file'])]
+# text: openminion: Confirmation denied. The action was not run.
+# stats: llm_calls 4, tool_calls 1    patches/: does not exist
+
+agent.run(MSG, timeout_seconds=300, approval_callback=lambda *a: True)
+# stats: llm_calls 9, tool_calls 2    patches/fixtures%2Fdrifted.md.patch written
+```
+
+`MSG` asks the model to check `openminion.api.TurnWidget` and save a
+correction with `write_patch`. The callback fired once per run, for
+`write_patch` only. `check_import` ran without asking. A denial wrote nothing
+and ended the turn with the fixed sentence from entry 12, so that entry now
+holds on a real model too.
+
+### 21. A token-budget stop comes back as a normal reply
+
+Part 1 of `docs/building-agentic-applications.md` (8,000 characters) returned:
+
+```
+openminion: The task, messages and tool schemas exceed the remaining token
+budget. Split the task or increase its budget before continuing.
+```
+
+Expected: an exception, or a field that marks the turn as cut short.
+Actual: `agent.run()` returned this sentence as `result.text` and raised
+nothing. docdrift counted the chunk as reviewed. The tool calls made before
+the stop are in the ledger. I have not checked `result.metadata` for a
+marker yet. Upstream: #770 reports the same shape for the time budget.
+
+### 22. What a turn costs on a real model
+
+| Turn | LLM calls | Tool calls | Input tokens | Time |
+|---|---|---|---|---|
+| Fixture, one chunk | 5 | 8 | 18,877 | 43 s |
+| Approved `write_patch` | 9 | 2 | not recorded | not recorded |
+| `building-agentic-applications.md`, two chunks | 16 | 24 | 113,018 (30,688 cached) | 178 s |
+
+OpenRouter's free models allow 50 requests a day without paid credits. That
+covers about three doc pages.
+
+### 23. The model invents the names it checks
+
+On `docs/building-agentic-applications.md` the model made 24 checks. 22 came
+back OK and 2 came back MISSING:
+
+- `check_signature(openminion.Agent.run, ['prompt', 'timeout_seconds'])`. The
+  page calls `agent.run(prompt, timeout_seconds=120)`. `prompt` is a
+  positional variable and the model passed it as a keyword name.
+- `check_import(openminion.ToolDependencyDecl)`. The page names
+  `ToolDependencyDecl` in prose with no module. The model guessed the
+  top-level package, then found the class in `openminion.tools`.
+
+The page is correct in both places. A tool can verify a name, and it cannot
+verify that the page claimed that name. docdrift now lists model findings in
+their own report section for a person to review, and only scan findings set
+exit status 1.
+
 ## What the gate found
 
 - `v0.1.25` (README, `docs/`, `examples/`; 105 files): 237 checks (54 imports,
@@ -283,10 +402,9 @@ start of an option row.
   `docs/building-agentic-applications.md` at tag `v0.1.25` (commit `19ec40c`)
   all pass `check_import`, `check_signature` and `check_cli`.
 
-## Not reproduced yet (needs a model that calls tools)
+## Not measured yet
 
 Issues #853, #811, #804, #790 and #852. docdrift avoids #853 by not using
 `output_type`, and works around #811, #804 and #790 with short instructions,
 chunks under 8,000 characters and short tool results. I have not measured any
-of them on 0.1.25. The approval callback and the model pass have run only
-against a scripted provider, never a real model.
+of them on 0.1.25: the free quota ran out after the runs above.

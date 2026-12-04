@@ -4,3 +4,4 @@ patches/
 DRIFT_REPORT.md
 __pycache__/
 .pytest_cache/
+.env
